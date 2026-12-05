@@ -113,6 +113,18 @@ template <size_t N, Strategy S> class StrategyMethod {
         }
     }
 
+    /// Wake *every* waiter on both sides. close() must use this: notify_one()
+    /// only releases one of N blocked consumers, so the rest would keep
+    /// waiting on a queue that can never produce another item.
+    void notify_all() {
+        if constexpr (S == Strategy::Wait) {
+            push_notifier_.fetch_add(1, std::memory_order_release);
+            pop_notifier_.fetch_add(1, std::memory_order_release);
+            push_notifier_.notify_all();
+            pop_notifier_.notify_all();
+        }
+    }
+
   private:
     std::atomic_size_t &push_notifier_;
     std::atomic_size_t &pop_notifier_;
@@ -352,8 +364,9 @@ template <typename T, size_t N, Strategy S = Strategy::Spin> class VyukovMpmc {
     void close() {
         is_close_.store(true, std::memory_order_release);
         if constexpr (S == Strategy::Wait) {
-            strategy_.template notify<false>();
-            strategy_.template notify<true>();
+            // Every blocked producer and consumer has to observe the close;
+            // waking a single waiter would leave the others asleep forever.
+            strategy_.notify_all();
         }
     }
 

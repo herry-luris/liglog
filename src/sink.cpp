@@ -1,6 +1,9 @@
 #include "component/sink.hpp"
 #include <mutex>
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #else
@@ -158,8 +161,17 @@ auto FileSink::set_max_file_size(size_t size) noexcept -> bool {
 
 auto FileSink::get_next_file() -> std::filesystem::path {
     rotate_count_++;
-    return config_.dir /
-           std::string{std::format("{}_{}.log", rotate_count_, config_.file.filename().string())};
+    const auto name = config_.file.filename();
+    // The rotated file is "<n>_<original name>". If the original name already
+    // carries an extension, keep it (app.log -> 1_app.log); only extensionless
+    // names get a ".log" suffix, so "1_app.log.log" can no longer happen.
+    std::string rotated{};
+    if (name.has_extension()) {
+        rotated = std::format("{}_{}", rotate_count_, name.string());
+    } else {
+        rotated = std::format("{}_{}.log", rotate_count_, name.string());
+    }
+    return config_.dir / rotated;
 }
 
 void FileSink::inner_close() noexcept {
@@ -192,13 +204,16 @@ auto FileSink::inner_open() -> bool {
         return false;
     }
     LARGE_INTEGER size{};
-    if (::GetFileType(f) != FILE_TYPE_DISK && !::GetFileSizeEx(f, &size)) {
+    // FileSink only ever writes regular files. Query the size for every disk
+    // file: the previous `GetFileType(...) != FILE_TYPE_DISK && !GetFileSizeEx`
+    // short-circuited for exactly the disks it was meant to measure, so
+    // file_size_ was always 0 after a reopen.
+    if (::GetFileType(f) != FILE_TYPE_DISK || !::GetFileSizeEx(f, &size)) {
         ::CloseHandle(f);
         return false;
     }
     is_valid_ = true;
     file_size_ = static_cast<uint64_t>(size.QuadPart);
-
 #else
     const int f = ::open(rotate_file_.c_str(), O_RDWR | O_APPEND | O_CREAT, 0644);
     if (f < 0) {
@@ -260,8 +275,11 @@ auto ConsoleSink::write(const void *data, size_t len) -> WriteRes {
 }
 void ConsoleSink::close() noexcept {
 #if defined(_WIN32)
-    ::CloseHandle(reinterpret_cast<HANDLE>(fd_));
-	fd_ = nullptr;
+    // The handle comes from GetStdHandle: it belongs to the process, not to
+    // this sink. Closing it would silence stdout/stderr for every later write
+    // in the program (including the test that owns this sink), so only mark
+    // the sink invalid.
+    fd_ = nullptr;
 #else
     fd_ = -1;
 #endif

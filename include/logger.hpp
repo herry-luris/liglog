@@ -5,6 +5,7 @@
 #include <vector>
 #pragma once
 
+#include "detail/clock.hpp"
 #include "interface.hpp"
 #include <atomic>
 #include <source_location>
@@ -232,14 +233,16 @@ template <Level L, typename BE> class Log {
             static_cast<uint8_t>(L)) {
             return;
         }
-        thread_local const auto thread_id = getThreadId();
         LogHead info{
             .level = L,
             .line = loc_.line(),
-            .thread_id = thread_id,
+            // Read per call so a Log object shared between threads still
+            // reports the emitting thread. On Windows this is a TEB read and
+            // cheaper than the emutls lookup a `thread_local` would use.
+            .thread_id = getThreadId(),
             .filename = loc_.file_name(),
             .funcname = loc_.function_name(),
-            .now = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now())};
+            .now = ::lig::detail::Clock::now()};
         Task task = [info = info, fmt = std::string_view(format.get()),
                      ... args =
                          std::forward<Args>(args)](const ::lig::interface::Formatter *formatter,

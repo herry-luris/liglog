@@ -48,15 +48,19 @@ auto DataBuffer::flush() -> std::optional<Data> {
     return std::move(data);
 }
 auto DataBuffer::push(const std::byte *data, size_t len) -> std::vector<Data> {
+    std::vector<Data> res{};
+    push(data, len, res);
+    return res;
+}
+void DataBuffer::push(const std::byte *data, size_t len, std::vector<Data> &out) {
     checkValid();
     uint64_t cur = 0;
-    std::vector<Data> res{};
     const size_t res_count = (len + len_) / batch_size_;
-    res.reserve(res_count);
+    out.reserve(out.size() + res_count);
     while (len + len_ >= batch_size_) {
         const uint64_t left = batch_size_ - len_;
         std::copy_n(data + cur, left, data_ + len_);
-        res.emplace_back(data_, len_ + left);
+        out.emplace_back(data_, len_ + left);
         data_ = new std::byte[batch_size_];
         len_ = 0;
         cur += left;
@@ -66,7 +70,6 @@ auto DataBuffer::push(const std::byte *data, size_t len) -> std::vector<Data> {
         std::copy_n(data + cur, len, data_ + len_);
         len_ += len;
     }
-    return res;
 }
 auto DataBuffer::len() const noexcept -> size_t { return len_; }
 auto DataBuffer::batchSize() const noexcept -> size_t { return batch_size_; }
@@ -165,15 +168,18 @@ void SyncTransport::flush() {
     }
 }
 auto SyncTransport::find_entity() -> std::shared_ptr<Entity> {
-    for (auto &entity : entities_) {
-        if (entity->instance == this) {
-            return entity;
-        }
+    // Slots are indexed by the transport's monotonic id, so the hot path is a
+    // bounds check and a pointer load instead of a scan over every transport.
+    if (id_ < entities_.size() && entities_[id_]) {
+        return entities_[id_];
+    }
+    if (entities_.size() <= id_) {
+        entities_.resize(id_ + 1);
     }
     std::vector<std::byte> datas{};
     datas.reserve(max_cache_size_ * 2);
-    entities_.push_back(std::make_shared<Entity>(std::move(datas), this));
-    return entities_.back();
+    entities_[id_] = std::make_shared<Entity>(std::move(datas), id_);
+    return entities_[id_];
 }
 void SyncTransport::set_formatter(std::unique_ptr<const ::lig::interface::Formatter> &formatter) {
     formatter_.swap(formatter);
@@ -278,6 +284,10 @@ void AsyncTransport::stop() {
     if (is_stop_.exchange(true, std::memory_order_release)) {
         return;
     }
+    if (!t_.joinable()) {
+        // Never started: there is no worker to hand the shutdown sentinel to.
+        return;
+    }
     task_queue_.push(::lig::logger::Task{});
 }
 void AsyncTransport::set_formatter(std::unique_ptr<const ::lig::interface::Formatter> &formatter) {
@@ -295,12 +305,20 @@ auto AsyncTransport::set_max_cache_size(size_t size) noexcept -> bool {
 }
 
 void AsyncTransport::push(const std::vector<std::byte> &datas) {
-    auto res = data_buffer_.push(datas.data(), datas.size());
-    for (auto &item : res) {
+    blocks_.clear();
+    data_buffer_.push(datas.data(), datas.size(), blocks_);
+    for (auto &item : blocks_) {
         in_cache(std::move(item));
     }
+    blocks_.clear();
 }
 void AsyncTransport::in_cache(internal::Data &&data) {
+    if (cache_.capacity() == 0) {
+        // The worker reserves cache_ at the top of each loop iteration, but
+        // the shutdown drain can run before that iteration ever happens. With
+        // capacity 0 the loop below would never make progress (left == 0).
+        cache_.reserve(max_cache_size_.load(std::memory_order_acquire));
+    }
     size_t offset = 0, data_len = data.size();
     while (cache_.size() + data_len >= cache_.capacity()) {
         const size_t left = cache_.capacity() - cache_.size();

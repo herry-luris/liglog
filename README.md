@@ -8,8 +8,8 @@ A C++20 logging library with constant front-end latency and no per-write mutex c
 
 ## Why liglog
 
-- **Constant front-end latency.** Zero args and three args both take ~22 ns. The cost does not grow with format-string complexity.
-- **No per-write mutex contention.** 2.9 ns/op at 8 threads; spdlog's `stderr_sink_mt` is 825 ns/op.
+- **Constant producer-side cost.** ~31 ns per call on the reference build, whether the call has zero or three arguments, because the front-end only captures arguments and formatting runs on the transport thread.
+- **No per-write mutex contention.** Per-thread buffers scale to 16 producer threads (~32 ns/op amortised); spdlog's `_mt` sinks flatten out around ~558 ns/op because they serialise formatting and writing on one mutex. See [Performance](#performance).
 - **One formatter per transport, many sinks per transport.** Write to a colored terminal and a rotating file simultaneously without duplicating work at the call site.
 - **Runtime configuration.** Formatter, sink, and transport kind are chosen at runtime. The call site needs no template instantiation.
 - **Custom components.** `Sink`, `Formatter`, and `ITransport` are abstract interfaces. Derive and plug in.
@@ -18,8 +18,8 @@ A C++20 logging library with constant front-end latency and no per-write mutex c
 
 - You need a pattern formatter (`"%Y-%m-%d %H:%M:%S %l %v"`).
 - You need daily rotation, compression, or retention policies.
-- You need industrial-grade cross-platform maturity (liglog is a personal project; the Windows branches are unverified).
-- You care more about formatting throughput than front-end latency (spdlog uses `fmt`, which is faster than `std::format`).
+- You need industrial-grade cross-platform maturity (liglog is a personal project; the Windows build compiles and is exercised by the benchmarks, but has known sink issues — see [Known limitations](#known-limitations)).
+- You care more about `fmt`'s formatting throughput for very simple formats, or you need `fmt`'s compile-time format checking.
 
 ---
 
@@ -43,9 +43,11 @@ int main() {
 Output:
 
 ```
-2026-10-28 23:20:04 - [Info] 1234567890 (main.cpp:6) mainhello 42
+2026-10-28 23:20:04.123 - [Info] 1234567890 (main.cpp:6) mainhello 42
 ```
 
+> `LogHead::now` has millisecond resolution, so the timestamp renders exactly three fractional digits.
+>
 > `TextFormatter` currently inserts no separator between `funcname` and `body`, so `main` and `hello 42` run together. To separate them, use a custom formatter or prepend a space to the body.
 
 ---
@@ -258,19 +260,55 @@ Four layers: **front-end → backend → transport → formatter + sink**.
 
 ## Performance
 
-Test environment: AMD Ryzen 9 7940H (Zen 4, 8C/16T, up to 5.26 GHz), Arch Linux x86_64, Clang 17, libstdc++, CMake + Ninja, `-O2 -DNDEBUG`, in-process `steady_clock` timing, **no CPU pinning**, spdlog 1.14.x.
+Measured with `benchmarks/bench_liglog` and `benchmarks/bench_spdlog`, both
+driven by the same harness: real formatter, counting sink (no syscalls),
+warm-up, median of 7 rounds, no CPU pinning.
+
+- CPU: AMD Ryzen 9 7940H (Zen 4, 8C/16T)
+- OS / toolchain: Windows 11, MinGW-w64 GCC 15.2, CMake 4.5.1
+- Build: `Release` (`-O3` library, `-O2` benchmarks)
+- spdlog: 1.17.0 + fmt 12.2.1 (vcpkg), compiled header-only, same header fields
 
 | Scenario | liglog | spdlog | Faster |
-|---|---|---|---|
-| Front-end (no args) | 22.7 ns | 34.6 ns | liglog 1.5× |
-| Front-end (mixed args) | 22.5 ns | 81.4 ns | liglog 3.6× |
-| Multi-thread sync (8 threads) | 2.9 ns/op | 825 ns/op | liglog 283× |
-| Async `from` | 91 ns | 214 ns | liglog 2.3× |
-| Full formatting | 169 ns | 76 ns | spdlog 2.2× |
+|---|---:|---:|---|
+| Producer call, no args | 30.8 ns | 45.9 ns | liglog 1.5× |
+| Producer call, mixed args | 31.5 ns | 98.9 ns | liglog 3.1× |
+| Sync end-to-end (null sink) | 144 ns | 129 ns | spdlog 1.1× |
+| Async end-to-end (null sink, 1 worker) | 160 ns | 528 ns | liglog 3.3× |
+| Sync end-to-end (file sink) | 194 ns | 280 ns | liglog 1.4× |
+| Formatter, all fields | 69.7 ns | 80.0 ns | liglog 1.2× |
+| Multi-thread sync, 16 threads | 31.6 ns/op | 558 ns/op | liglog 17.7× |
+| Multi-thread async, 16 threads | 349 ns/op | 9,971 ns/op | liglog 28.6× |
+| Mixed workload (3 records) | 535 ns | 446 ns | spdlog 1.2× |
 
-**Summary**: liglog wins on front-end latency and multi-thread scaling because the front-end only captures arguments, formatting runs on the transport thread, and `SyncTransport` uses a `thread_local` cache to avoid a per-write mutex. spdlog wins on formatting throughput because `fmt` is faster than `std::format`, and `memory_buf_t` pre-allocates more aggressively than `vector::insert`.
+`Producer call` is what the *producer thread* pays: liglog captures and defers
+formatting, while spdlog formats the user arguments on the caller (it has no
+deferred formatting). Multi-threaded rows are amortised throughput
+(`wall time / total operations`), not per-call latency.
 
-Full benchmark data is in `res.log`. Reproduce with `./benchmarks/compare.sh build`.
+**Summary**: liglog is ahead on the producer-side call, on async submission,
+on the file path, on full-header formatting (the timestamp is formatted once
+per millisecond and the header is built with a single append), and on every
+multi-threaded row. spdlog is still ahead on the plain single-threaded sync
+path by ~11% and on minimal formatting by ~18%; its pattern formatter is very
+good when there is little to format. The multi-threaded gap comes from the
+design: liglog formats into per-thread buffers and takes no lock per record,
+whereas spdlog's `_mt` sinks serialise formatting and writing on one mutex.
+The async gap additionally reflects spdlog's default async queue (mutex +
+condition variable, 8192 entries), which degrades badly with many producers;
+with a slow sink (file, network) the picture would change, because spdlog's
+worker only performs I/O while liglog's worker also formats.
+
+Full data: `res.log` and `benchmarks/results/spdlog_vs_liglog.md`. Reproduce
+with `pwsh -File benchmarks/compare.ps1` (Windows) or
+`./benchmarks/compare.sh build` (bash), after configuring
+`-DLIGLOG_SPDLOG_INCLUDE_DIR=<spdlog include dir>`.
+
+> These numbers replace the previous table. That table came from a benchmark
+> that configured per-scenario backends but submitted through `lig::Info`,
+> i.e. the process-wide `InnerBackend` with no transports: it measured an
+> empty dispatch loop and wrote zero bytes to its sink. See
+> `benchmarks/results/README.md` for the details.
 
 ---
 
@@ -303,6 +341,8 @@ cmake -B build -G Ninja \
 |---|---|---|
 | `LIGLOG_BUILD_TEST` | `ON` | Build unit tests |
 | `LIGLOG_BUILD_BENCHMARKS` | `ON` | Build benchmarks |
+| `LIGLOG_SPDLOG_INCLUDE_DIR` | empty | Include directory of a spdlog tree; enables the header-only `bench_spdlog` comparison |
+| `LIGLOG_BUILD_PROFILE` | `OFF` | Build the CPU sampling profiler harness (`benchmarks/profile`) |
 | `LIG_LOGGER_LEVEL` | `0` | Compile-time level filter: 0 = dynamic, 1 = drop below Info, 2 = drop below Warn |
 
 ### Tests and benchmarks
@@ -310,20 +350,30 @@ cmake -B build -G Ninja \
 ```bash
 ctest --test-dir build --output-on-failure
 
-./build/benchmarks/bench_liglog 2>/dev/null
-./build/benchmarks/bench_spdlog 2>/dev/null
-./benchmarks/compare.sh build
+# Single suites; --filter, --reps and --json are supported.
+./build/benchmarks/bench_liglog --json benchmarks/results/bench_liglog.json
+./build/benchmarks/bench_spdlog --json benchmarks/results/bench_spdlog.json
+
+# Both suites plus the comparison report (writes res.log and
+# benchmarks/results/spdlog_vs_liglog.md).
+pwsh -File benchmarks/compare.ps1        # Windows
+./benchmarks/compare.sh build            # bash
 ```
 
-Tests cover `Level` / `Status` / `Task` (inline/heap, move/copy) / `Log` submission and level filtering / both formatters / both sinks / `DataBuffer` / `SinkWrapper` / both transports / fluent config and `InnerBackend` lifecycle / `TermStr`.
+Tests cover `Level` / `Status` / `Task` (inline/heap, move/copy) / `Log`
+submission and level filtering / both formatters / both sinks / `DataBuffer` /
+`SinkWrapper` / both transports / `VyukovMpmc` / fluent config and
+`InnerBackend` lifecycle / `TermStr`.
 
-The console sink writes to stderr, so `2>/dev/null` silences log output and keeps the benchmark tables on stdout.
+Benchmarks print one row per scenario on stdout and report failed correctness
+checks on stderr; `--filter SUBSTR` selects scenarios and `--json PATH` writes
+machine-readable results.
 
 ---
 
 ## Project status
 
-**Experimental library.** The API may change; there is no ABI/API stability promise. The Windows branches compile but are untested.
+**Experimental library.** The API may change; there is no ABI/API stability promise. The Windows build is exercised by the benchmark suite above, and the Windows-specific sink issues found during that work are fixed.
 
 Suitable for: multiple producer threads, constant front-end latency, a simpler formatter set. Not suitable for: pattern formatter, rotation policies, or a battle-tested industrial implementation.
 

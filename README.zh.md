@@ -6,8 +6,8 @@
 
 ## 为什么选 liglog
 
-- **前端延迟恒定。** 零参数和三个参数都是 ~22 ns，不随格式字符串复杂度增长。
-- **多线程无锁争用。** 8 线程下 2.9 ns/op；spdlog 的 `stderr_sink_mt` 是 825 ns/op。
+- **生产者侧成本恒定。** 参考构建上每次调用约 31 ns，与参数个数无关：前端只捕获参数，格式化在 transport 线程完成。
+- **多线程无 per-write 锁争用。** 每线程缓冲在 16 个生产者线程下摊薄到约 32 ns/op；spdlog 的 `_mt` sink 把格式化和写入串行在同一把互斥锁上，稳定在约 558 ns/op。见[性能](#性能)。
 - **一个 transport 一个 formatter，多个 sink。** 可以同时输出彩色终端和轮转文件，调用点不需要重复工作。
 - **运行时配置。** formatter / sink / transport 类型都在运行时选择，调用点无需模板实例化。
 - **可自定义组件。** `Sink`、`Formatter`、`ITransport` 都是抽象接口，派生即可扩展。
@@ -16,8 +16,8 @@
 
 - 需要 pattern formatter（`"%Y-%m-%d %H:%M:%S %l %v"`）。
 - 需要按天轮转、压缩、保留策略。
-- 需要工业级跨平台成熟度（liglog 是个人项目，Windows 分支未验证）。
-- 对格式化吞吐比前端延迟更敏感（spdlog 用 `fmt`，比 `std::format` 快）。
+- 需要工业级跨平台成熟度（liglog 是个人项目；Windows 版本可以编译，但有已知 sink 问题，见[已知限制](#已知限制)）。
+- 更在意 `fmt` 在极简格式下的格式化吞吐，或需要 `fmt` 的编译期格式检查。
 
 ---
 
@@ -41,9 +41,11 @@ int main() {
 输出：
 
 ```
-2026-10-28 23:20:04 - [Info] 1234567890 (main.cpp:6) mainhello 42
+2026-10-28 23:20:04.123 - [Info] 1234567890 (main.cpp:6) mainhello 42
 ```
 
+> `LogHead::now` 是毫秒精度，因此时间戳固定输出三位小数。
+>
 > `TextFormatter` 当前在 `funcname` 和 `body` 之间不加分隔符，所以 `main` 和 `hello 42` 会连在一起。如需分隔，用自定义 formatter 或在 body 前加空格。
 
 ---
@@ -253,19 +255,27 @@ lig::logger::getBackend<lig::InnerBackend>().stop();
 
 ## 性能
 
-测试环境：AMD Ryzen 9 7940H（Zen 4，8C/16T，最高 5.26 GHz），Arch Linux x86_64，Clang 17，libstdc++，CMake + Ninja，`-O2 -DNDEBUG`，程序内 `steady_clock` 计时，**未绑核**，spdlog 1.14.x。
+测试环境：AMD Ryzen 9 7940H（Zen 4，8C/16T），Windows 11，MinGW-w64 GCC 15.2，CMake 4.5.1，`Release`（库 `-O3`、基准 `-O2`），未绑核。两套基准（`bench_liglog` / `bench_spdlog`）使用同一套 harness：真实 formatter、只计数的 sink（无系统调用）、预热、7 轮取中位数；spdlog 1.17.0 + fmt 12.2.1（vcpkg，header-only），格式化字段一致。
 
 | 场景 | liglog | spdlog | 谁更快 |
-|---|---|---|---|
-| 前端（无参数） | 22.7 ns | 34.6 ns | liglog 1.5× |
-| 前端（混合参数） | 22.5 ns | 81.4 ns | liglog 3.6× |
-| 多线程同步（8 线程） | 2.9 ns/op | 825 ns/op | liglog 283× |
-| 异步 `from` | 91 ns | 214 ns | liglog 2.3× |
-| 完整格式化 | 169 ns | 76 ns | spdlog 2.2× |
+|---|---:|---:|---|
+| 生产者调用（无参数） | 30.8 ns | 45.9 ns | liglog 1.5× |
+| 生产者调用（混合参数） | 31.5 ns | 98.9 ns | liglog 3.1× |
+| 同步端到端（null sink） | 144 ns | 129 ns | spdlog 1.1× |
+| 异步端到端（null sink，1 worker） | 160 ns | 528 ns | liglog 3.3× |
+| 同步端到端（文件 sink） | 194 ns | 280 ns | liglog 1.4× |
+| 格式化（全字段） | 69.7 ns | 80.0 ns | liglog 1.2× |
+| 多线程同步，16 线程 | 31.6 ns/op | 558 ns/op | liglog 17.7× |
+| 多线程异步，16 线程 | 349 ns/op | 9,971 ns/op | liglog 28.6× |
+| 混合负载（3 条记录） | 535 ns | 446 ns | spdlog 1.2× |
 
-**结论**：liglog 在前端延迟和多线程扩展性上占优，因为前端只捕获参数、格式化在 transport 线程执行，且 `SyncTransport` 用 `thread_local` 缓存避免 per-write 互斥锁。spdlog 在格式化吞吐上占优，因为 `fmt` 比 `std::format` 快，且 `memory_buf_t` 预分配比 `vector::insert` 更激进。
+`生产者调用` 是**生产者线程**付出的成本：liglog 只捕获并推迟格式化，spdlog 没有延迟格式化、必须在调用线程格式化用户参数。多线程行是摊销吞吐（`总耗时 / 总操作数`），不是单次延迟。
 
-完整基准数据见 `res.log`，可运行 `./benchmarks/compare.sh build` 复现。
+**结论**：liglog 在生产者调用、异步提交、文件路径、全字段格式化（时间戳每毫秒只格式化一次、header 一次 append 写入）以及所有多线程行上领先。spdlog 仍在单线程同步路径上领先约 11%、在极简格式化上领先约 18%——格式内容很少时它的 pattern formatter 非常高效。多线程差距来自设计：liglog 把格式化写进每线程缓冲、每条记录不加锁；spdlog 的 `_mt` sink 把格式化和写入串行在同一把互斥锁上。异步差距还叠加了 spdlog 默认异步队列（互斥锁 + 条件变量，8192 槽）在多生产者下的退化；如果 sink 很慢（文件、网络），结论会反过来——spdlog 的 worker 只做 I/O，而 liglog 的 worker 还要格式化。
+
+完整数据见 `res.log` 与 `benchmarks/results/spdlog_vs_liglog.md`。复现：配置 `-DLIGLOG_SPDLOG_INCLUDE_DIR=<spdlog include 目录>` 后运行 `pwsh -File benchmarks/compare.ps1`（Windows）或 `./benchmarks/compare.sh build`（bash）。
+
+> 本表取代旧表。旧表来自一个"为每个场景配置独立 backend、但提交走 `lig::Info`（即全局 `InnerBackend`，没有任何 transport）"的基准，它测的是一个空的转发循环，向 sink 写了 0 字节。细节见 `benchmarks/results/README.md`。
 
 ---
 
@@ -298,6 +308,8 @@ cmake -B build -G Ninja \
 |---|---|---|
 | `LIGLOG_BUILD_TEST` | `ON` | 构建单元测试 |
 | `LIGLOG_BUILD_BENCHMARKS` | `ON` | 构建基准测试 |
+| `LIGLOG_SPDLOG_INCLUDE_DIR` | 空 | spdlog 的 include 目录；设置后以 header-only 方式构建 `bench_spdlog` 对比基准 |
+| `LIGLOG_BUILD_PROFILE` | `OFF` | 构建 CPU 采样剖析工具（`benchmarks/profile`） |
 | `LIG_LOGGER_LEVEL` | `0` | 编译期级别过滤：0 = 动态，1 = 丢弃 Info 以下，2 = 丢弃 Warn 以下 |
 
 ### 测试与基准
@@ -305,20 +317,24 @@ cmake -B build -G Ninja \
 ```bash
 ctest --test-dir build --output-on-failure
 
-./build/benchmarks/bench_liglog 2>/dev/null
-./build/benchmarks/bench_spdlog 2>/dev/null
-./benchmarks/compare.sh build
+# 单套基准；支持 --filter、--reps、--json
+./build/benchmarks/bench_liglog --json benchmarks/results/bench_liglog.json
+./build/benchmarks/bench_spdlog --json benchmarks/results/bench_spdlog.json
+
+# 两套都跑并生成对比报告（写入 res.log 与 benchmarks/results/spdlog_vs_liglog.md）
+pwsh -File benchmarks/compare.ps1        # Windows
+./benchmarks/compare.sh build            # bash
 ```
 
-测试覆盖 `Level` / `Status` / `Task`（内联/堆、移动/拷贝）/ `Log` 提交与级别过滤 / 两种 formatter / 两种 sink / `DataBuffer` / `SinkWrapper` / 两种 transport / 流式配置与 `InnerBackend` 生命周期 / `TermStr`。
+测试覆盖 `Level` / `Status` / `Task`（内联/堆、移动/拷贝）/ `Log` 提交与级别过滤 / 两种 formatter / 两种 sink / `DataBuffer` / `SinkWrapper` / 两种 transport / `VyukovMpmc` / 流式配置与 `InnerBackend` 生命周期 / `TermStr`。
 
-console sink 写 stderr，所以 `2>/dev/null` 静默日志输出，保留 stdout 上的基准表。
+基准每个场景在 stdout 输出一行，正确性校验失败会写到 stderr；`--filter SUBSTR` 选择场景，`--json PATH` 输出机器可读结果。
 
 ---
 
 ## 项目状态
 
-**实验性库。** API 可能变化，没有 ABI/API 稳定性承诺。Windows 分支能编译但未测试。`FileSink` 有已知轮转 bug（见[已知限制](#已知限制)）。
+**实验性库。** API 可能变化，没有 ABI/API 稳定性承诺。Windows 版本已被上述基准覆盖，且本轮发现并修复了 Windows 专属 sink 问题。`FileSink` 还有已知的轮转目录限制（见[已知限制](#已知限制)）。
 
 适合场景：多生产者线程、需要恒定前端延迟、接受更简单的 formatter 集合。不适合场景：需要 pattern formatter、轮转策略、久经考验的工业级实现。
 

@@ -50,6 +50,10 @@ class DataBuffer {
     [[nodiscard("now you have the ownership of this data")]] auto push(const std::byte *data,
                                                                        size_t len)
         -> std::vector<Data>;
+    /// Allocation-free variant: appends emitted blocks to `out`. Callers that
+    /// push repeatedly (AsyncTransport) reuse one vector instead of paying a
+    /// fresh vector allocation per call.
+    void push(const std::byte *data, size_t len, std::vector<Data> &out);
     auto len() const noexcept -> size_t;
     auto batchSize() const noexcept -> size_t;
     /// Resize the internal buffer. Must be within [MinBatchSize, MaxBatchSize]
@@ -106,9 +110,16 @@ class SinkWrapper {
 class SyncTransport final : public ::lig::interface::ITransport {
     struct Entity {
         std::vector<std::byte> cache;
-        SyncTransport *instance;
+        std::size_t id;
     };
+    /// Per-thread cache slots, indexed by transport id. This makes the
+    /// per-call lookup O(1) instead of scanning every transport that ever
+    /// logged on this thread, and a recycled transport address cannot alias
+    /// another transport's cache. Slots of destroyed transports stay behind
+    /// (the vector is indexed by a monotonic id), which costs one empty
+    /// shared_ptr per id per thread that used that transport.
     static thread_local std::vector<std::shared_ptr<SyncTransport::Entity>> entities_;
+    inline static std::atomic_size_t next_id_{1};
 
   public:
     constexpr static size_t MinCacheSize = 10ull * 1024;
@@ -130,6 +141,7 @@ class SyncTransport final : public ::lig::interface::ITransport {
     auto set_max_cache_size(size_t size) noexcept -> bool final;
 
   private:
+    const std::size_t id_{next_id_.fetch_add(1, std::memory_order_relaxed)};
     size_t max_cache_size_{(MinCacheSize + MaxCacheSize) / 2};
     std::vector<std::unique_ptr<internal::SinkWrapper>> wrappers_{};
     std::unique_ptr<const ::lig::interface::Formatter> formatter_{};
@@ -186,6 +198,7 @@ class AsyncTransport final : public ::lig::interface::ITransport {
     std::unique_ptr<const ::lig::interface::Formatter> formatter_{};
 
     std::vector<std::byte> cache_{};
+    std::vector<internal::Data> blocks_{};
     std::atomic_size_t max_cache_size_{(MinCacheSize + MaxCacheSize) / 2};
 
     std::thread t_{};

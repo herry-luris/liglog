@@ -1,73 +1,86 @@
+liglog vs spdlog 1.17
+AMD Ryzen 9 7940H (8C/16T), Windows 11 26200, MinGW-w64 GCC 15.2,
+CMake 4.5.1, Release (-O3 library / -O2 benchmarks), median of 7 rounds.
+Counting sink: real formatter, no I/O. MT rows are amortised throughput.
+
 ==> liglog
 Benchmark                                      Time(ns)          Ops        Items/s
 ------------------------------------------------------------------------------------
-FrontendSuppressed                                 2.15      1000000        465.16M
-FrontendEnabled_NoArgs                            23.20       200000         43.10M
-FrontendEnabled_IntArg                            22.47       100000         44.51M
-FrontendEnabled_MixedArgs                         22.52        50000         44.40M
-SyncTransportFrom                                  7.49       500000        133.43M
-AsyncTransportFrom                                91.48       200000         10.93M
-AsyncTransportFromFlush                          312.16       100000          3.20M
-EndToEnd_Sync_Minimal                             23.17       100000         43.17M
-EndToEnd_Async                                    23.12       100000         43.25M
-MultiThread_Sync/threads:1                        29.72       200000         33.65M
-MultiThread_Sync/threads:2                        14.53       400000         68.83M
-MultiThread_Sync/threads:4                         7.95       800000        125.84M
-MultiThread_Sync/threads:8                         2.96      1600000        338.17M
-MultiThread_Async/threads:1                       26.46       200000         37.80M
-MultiThread_Async/threads:2                       13.81       400000         72.42M
-MultiThread_Async/threads:4                        7.34       800000        136.18M
-MultiThread_Async/threads:8                        2.73      1600000        365.77M
-TextFormatter_Full                               168.61       200000          5.93M
-TextFormatter_Minimal                              9.66       500000        103.56M
-DataBufferPush                                     5.27       200000        189.90M
-FileSink_Write                                   494.69       100000          2.02M
-MixedWorkload                                     60.67       100000         16.48M
+ProducerCall_NoArgs                               30.80       500000         32.47M
+ProducerCall_IntArg                               31.25       200000         32.01M
+ProducerCall_MixedArgs                            31.48       200000         31.77M
+SyncTransportFrom                                 22.46       500000         44.52M
+AsyncTransportFrom                               134.44       200000          7.44M
+AsyncTransportFromFlush                          727.10        20000          1.38M
+EndToEnd_Sync_NullSink                           143.74       200000          6.96M
+EndToEnd_Async_NullSink                          160.22       200000          6.24M
+EndToEnd_Sync_File                               194.02        50000          5.15M
+TextFormatter_Full                                69.67       200000         14.35M
+TextFormatter_Minimal                             12.89       500000         77.60M
+DataBufferPush                                     7.61       200000        131.49M
+Mpmc_Spsc                                          4.77      1000000        209.47M
+Mpmc_Contended_2P2C                               72.95       500000         13.71M
+TaskCapture_Inline                                 8.98      1000000        111.33M
+TaskCapture_Heap                                  69.26       200000         14.44M
+FileSinkWrite_4K                                6225.75        20000          0.16M
+MixedWorkload                                    535.07       100000          1.87M
+MultiThread_Sync/threads:1                       150.64        50000          6.64M
+MultiThread_Sync/threads:2                        80.08       100000         12.49M
+MultiThread_Sync/threads:4                        49.91       200000         20.03M
+MultiThread_Sync/threads:8                        32.11       400000         31.14M
+MultiThread_Sync/threads:16                       31.59       800000         31.66M
+MultiThread_Async/threads:1                      287.66        50000          3.48M
+MultiThread_Async/threads:2                      271.86       100000          3.68M
+MultiThread_Async/threads:4                      292.40       200000          3.42M
+MultiThread_Async/threads:8                      311.34       400000          3.21M
+MultiThread_Async/threads:16                     348.91       800000          2.87M
 
 ==> spdlog
 Benchmark                                      Time(ns)          Ops        Items/s
 ------------------------------------------------------------------------------------
-FrontendSuppressed                                 2.14      1000000        467.57M
-FrontendEnabled_NoArgs                            31.18       200000         32.08M
-FrontendEnabled_IntArg                            48.22       100000         20.74M
-FrontendEnabled_MixedArgs                         86.31        50000         11.59M
-SyncTransportFrom                                 31.19       500000         32.06M
-AsyncTransportFrom                               271.88       200000          3.68M
-AsyncTransportFromFlush                          467.09       100000          2.14M
-EndToEnd_Sync_Minimal                            429.31       100000          2.33M
-EndToEnd_Async                                   760.08       100000          1.32M
-MultiThread_Sync/threads:1                       447.28       200000          2.24M
-MultiThread_Sync/threads:2                       759.46       400000          1.32M
-MultiThread_Sync/threads:4                       857.13       800000          1.17M
-MultiThread_Sync/threads:8                       866.45      1600000          1.15M
-MultiThread_Async/threads:1                      810.49       200000          1.23M
-MultiThread_Async/threads:2                     1106.57       400000          0.90M
-MultiThread_Async/threads:4                     1156.57       800000          0.86M
-MultiThread_Async/threads:8                     1126.20      1600000          0.89M
-TextFormatter_Full                                76.38       200000         13.09M
-TextFormatter_Minimal                             12.06       500000         82.90M
-MixedWorkload                                   1510.39       100000          0.66M
+ProducerCall_NoArgs                               45.89       500000         21.79M
+ProducerCall_IntArg                               64.19       200000         15.58M
+ProducerCall_MixedArgs                            98.89       200000         10.11M
+EndToEnd_Sync_NullSink                           128.96       200000          7.75M
+EndToEnd_Async_NullSink                          528.43       100000          1.89M
+EndToEnd_Async_NullSink_4W                      1534.66       100000          0.65M
+EndToEnd_Sync_File                               279.58        50000          3.58M
+TextFormatter_Full                                79.98       200000         12.50M
+TextFormatter_Minimal                             10.96       500000         91.22M
+MixedWorkload                                    445.58       100000          2.24M
+MultiThread_Sync/threads:1                       128.28        50000          7.80M
+MultiThread_Sync/threads:2                       265.66       100000          3.76M
+MultiThread_Sync/threads:4                       518.14       200000          1.93M
+MultiThread_Sync/threads:8                       564.13       400000          1.77M
+MultiThread_Sync/threads:16                      557.62       800000          1.79M
+MultiThread_Async/threads:1                      892.12        50000          1.12M
+MultiThread_Async/threads:2                     1770.77       100000          0.56M
+MultiThread_Async/threads:4                     5473.95       200000          0.18M
+MultiThread_Async/threads:8                     9224.59       400000          0.11M
+MultiThread_Async/threads:16                    9971.26       800000          0.10M
+MultiThread_Async_4W/threads:16                 8950.02       800000          0.11M
 
-==> comparison
-scenario                                 liglog(ns)   spdlog(ns)   spdlog/liglog
---------------------------------------------------------------------------------
-FrontendSuppressed                             2.15         2.14           1.00x
-FrontendEnabled_NoArgs                        23.20        31.18           1.34x
-FrontendEnabled_IntArg                        22.47        48.22           2.15x
-FrontendEnabled_MixedArgs                     22.52        86.31           3.83x
-SyncTransportFrom                              7.49        31.19           4.16x
-AsyncTransportFrom                            91.48       271.88           2.97x
-AsyncTransportFromFlush                      312.16       467.09           1.50x
-EndToEnd_Sync_Minimal                         23.17       429.31          18.53x
-EndToEnd_Async                                23.12       760.08          32.88x
-MultiThread_Sync/threads:1                    29.72       447.28          15.05x
-MultiThread_Sync/threads:2                    14.53       759.46          52.27x
-MultiThread_Sync/threads:4                     7.95       857.13         107.82x
-MultiThread_Sync/threads:8                     2.96       866.45         292.72x
-MultiThread_Async/threads:1                   26.46       810.49          30.63x
-MultiThread_Async/threads:2                   13.81      1106.57          80.13x
-MultiThread_Async/threads:4                    7.34      1156.57         157.57x
-MultiThread_Async/threads:8                    2.73      1126.20         412.53x
-TextFormatter_Full                           168.61        76.38           0.45x
-TextFormatter_Minimal                          9.66        12.06           1.25x
-MixedWorkload                                 60.67      1510.39          24.90x
+==> comparison (ns/op, lower is better; MT rows are amortised)
+scenario                                 liglog       spdlog  faster
+------------------------------------------------------------------------------
+ProducerCall_NoArgs                       30.80        45.89  liglog 1.49x
+ProducerCall_IntArg                       31.25        64.19  liglog 2.05x
+ProducerCall_MixedArgs                    31.48        98.89  liglog 3.14x
+EndToEnd_Sync_NullSink                   143.74       128.96  spdlog 1.11x
+EndToEnd_Async_NullSink                  160.22       528.43  liglog 3.30x
+EndToEnd_Async_NullSink_4W                    -      1534.66  spdlog only
+EndToEnd_Sync_File                       194.02       279.58  liglog 1.44x
+TextFormatter_Full                        69.67        79.98  liglog 1.15x
+TextFormatter_Minimal                     12.89        10.96  spdlog 1.18x
+MixedWorkload                            535.07       445.58  spdlog 1.20x
+MultiThread_Sync/threads:1               150.64       128.28  spdlog 1.17x
+MultiThread_Sync/threads:2                80.08       265.66  liglog 3.32x
+MultiThread_Sync/threads:4                49.91       518.14  liglog 10.38x
+MultiThread_Sync/threads:8                32.11       564.13  liglog 17.57x
+MultiThread_Sync/threads:16               31.59       557.62  liglog 17.65x
+MultiThread_Async/threads:1              287.66       892.12  liglog 3.10x
+MultiThread_Async/threads:2              271.86      1770.77  liglog 6.51x
+MultiThread_Async/threads:4              292.40      5473.95  liglog 18.72x
+MultiThread_Async/threads:8              311.34      9224.59  liglog 29.63x
+MultiThread_Async/threads:16             348.91      9971.26  liglog 28.58x
+MultiThread_Async_4W/threads:16               -      8950.02  spdlog only
